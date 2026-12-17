@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
+import { scheduler } from 'node:timers/promises'
 
 export function minimalEnvironment() {
   const env = {}
@@ -43,16 +43,16 @@ async function terminate(child, group, graceMs) {
 
   if (process.platform === 'win32' && group) {
     await taskkillTree(child)
-    await Promise.race([closed, delay(500)])
+    await Promise.race([closed, scheduler.wait(500)])
     return
   }
 
   await signalChild(child, 'SIGTERM', group)
-  await Promise.race([closed, delay(graceMs)])
+  await Promise.race([closed, scheduler.wait(graceMs)])
 
   if (group || isRunning(child)) {
     await signalChild(child, 'SIGKILL', group)
-    await Promise.race([closed, delay(500)])
+    await Promise.race([closed, scheduler.wait(500)])
   }
 }
 

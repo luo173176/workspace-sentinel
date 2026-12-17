@@ -64,6 +64,37 @@ test('apply registers only documented generic tool and session events', () => {
   assert.deepEqual([...handlers.keys()].filter((event) => event.startsWith('fs/')), [])
   })
 
+test('apply resolves a real DSH session id through ctx.get without direct service access', async (t) => {
+  const { root, dataDir } = await workspace(t)
+  const handlers = new Map()
+  const liveSession = { id: 'dsh-session', header: { cwd: root } }
+  const ctx = {
+    on(event, handler) {
+      handlers.set(event, handler)
+      return () => handlers.delete(event)
+    },
+    get(service) {
+      assert.equal(service, 'sessions')
+      return { get: (id) => id === liveSession.id ? liveSession : null }
+    },
+  }
+  Object.defineProperty(ctx, 'sessions', {
+    get() {
+      throw new Error('direct service access')
+    },
+  })
+  apply(ctx, { dataDir })
+
+  const denied = await handlers.get('tools/pre-execute')({
+    name: 'write_file',
+    arguments: { path: path.join(root, 'tmp', 'draft.txt') },
+    callId: 'call-real-shape',
+    agent: { id: 'dsh-session' },
+  }, allowNext)
+  assert.equal(denied.kind, 'deny')
+  assert.match(denied.reason, /scratch/i)
+  })
+
 test('DSH pre-execute denies direct writes into scratch zones and otherwise delegates', async (t) => {
   const { root, dataDir } = await workspace(t)
   const { handlers } = fakeContext(dataDir)

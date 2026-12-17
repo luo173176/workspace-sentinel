@@ -4,12 +4,12 @@ export const name = 'workspace-sentinel'
 
 export function apply(ctx, options = {}) {
   // DSH only exposes a SessionId on a tool execution's agent; resolve the live
-  // Session through ctx.sessions.get(id) (resolved lazily at call time so the
-  // service is present whenever the first tool runs).
+  // Session lazily through the optional sessions service. ctx.get avoids a hard
+  // inject dependency and keeps profiles without sessions loadable.
   const resolveSession = (id) => {
     if (!id) return null
     try {
-      const service = (typeof ctx.get === 'function' ? ctx.get('sessions') : undefined) ?? ctx.sessions
+      const service = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
       return service?.get?.(id) ?? null
     } catch {
       return null

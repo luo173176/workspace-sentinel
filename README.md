@@ -33,7 +33,7 @@ GitHub 不是唯一条件。只要用户明确表示要把项目保存到某个�
 
 ## 安装
 
-三种宿主共用这一份代码。Node.js 需要 22 或更高版本，没有第三方运行时依赖。
+三种宿主共用这一份代码。Node.js 需要 `^22.19.0 || >=24.0.0`，没有第三方运行时依赖。
 
 ### Codex
 
@@ -81,7 +81,7 @@ dsh --profile workspace-sentinel --dump-config
 dsh --profile workspace-sentinel
 ```
 
-`package.json` 使用 `dsh.bundle.patch` 指向 `cordis.patch.yml`，入口导出 `apply(ctx)`。更完整说明见 `examples/dsh-install.md`。因为没有经过真实宿主验证，`engines.dsh` 故意留空，不声称生产兼容。
+`package.json` 使用 `dsh.bundle.patch` 指向 `cordis.patch.yml`，入口导出 `apply(ctx)`。更完整说明见 `examples/dsh-install.md`。DSH 兼容范围声明为 `^0.2.2-rc.5 || ^0.3.0-rc.3`（`engines.dsh` 与 peer 依赖一致），来自真实宿主验证记录；完整边界见 `VALIDATION.md`。
 
 ## 使用方式
 

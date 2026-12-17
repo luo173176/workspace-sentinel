@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
+import { scheduler } from 'node:timers/promises'
 
 import { WorkspaceSentinelError } from './errors.js'
 import { minimalEnvironment, terminateTree } from './child-process.js'
@@ -82,7 +82,7 @@ async function verifyLongRunning(specification) {
         if (afterAttempt <= 0) {
           throw new WorkspaceSentinelError('VERIFICATION_TIMEOUT', 'Target readiness timed out')
         }
-        await delay(Math.min(75, afterAttempt))
+        await scheduler.wait(Math.min(75, afterAttempt))
       }
     }
   } finally {
