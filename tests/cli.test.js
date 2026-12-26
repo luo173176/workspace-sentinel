@@ -66,6 +66,22 @@ function writeJson(t, name, value) {
   return writeFile(target, JSON.stringify(value, null, 2)).then(() => target)
   }
 
+function replacePlaceholders(value, replacements) {
+  if (typeof value === 'string') {
+    let output = value
+    for (const [token, replacement] of Object.entries(replacements)) {
+      output = output.split(token).join(replacement)
+    }
+    return output
+  }
+  if (Array.isArray(value)) return value.map((item) => replacePlaceholders(item, replacements))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .map(([key, item]) => [key, replacePlaceholders(item, replacements)]))
+  }
+  return value
+}
+
 async function artifactTask(t) {
   const made = await workspace(t)
   t.__workdir = made.base
@@ -93,7 +109,7 @@ test('artifact commands select a single final and permanently delete planned int
   assert.deepEqual(finalized.result.deleted, [draft])
   assert.equal(await readFile(finalPath, 'utf8'), 'final')
   await assert.rejects(access(draft))
-  assert.equal(base.startsWith('/tmp'), true)
+  assert.equal(base.startsWith(os.tmpdir()), true)
   })
 
 test('multiple candidates require the user selection flag before finalization', async (t) => {
@@ -126,9 +142,10 @@ test('software commands enforce plan approval and support restore and purge', as
   t.__workdir = base
   const state = await started('software', root, dataDir)
   const template = JSON.parse(await readFile(path.resolve('tests/fixtures/software-plan.json'), 'utf8'))
-  const planFile = await writeJson(t, 'software.json', JSON.parse(
-    JSON.stringify(template).replaceAll('$ROOT', root).replaceAll('$NODE', process.execPath),
-  ))
+  const planFile = await writeJson(t, 'software.json', replacePlaceholders(template, {
+    $ROOT: root,
+    $NODE: process.execPath,
+  }))
 
   const planned = await ok(['software-plan', '--data-dir', dataDir, '--task', state.id, '--file', planFile])
   await fail([

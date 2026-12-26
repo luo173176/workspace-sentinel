@@ -6,7 +6,13 @@ import { containsPath } from './paths.js'
 import { assertSoftwareReady } from './software-plan.js'
 import { quarantinePaths, restoreQuarantine } from './quarantine.js'
 import { verifyTarget } from './process-verify.js'
-import { disposeTaskScratch, updateTask, withRootLock } from './task-store.js'
+import {
+  disposeTaskScratch,
+  loadTask,
+  updateTask,
+  withRootLock,
+  withTaskLock,
+} from './task-store.js'
 import { appendAudit } from './audit.js'
 
 function isVerificationDebris(relativePath) {
@@ -58,56 +64,74 @@ async function quarantineVerificationDebris(state, plan, batch, beforeSnapshot) 
 export async function finalizeSoftware(state) {
   assertSoftwareReady(state)
   return withRootLock(state, async () => {
-    assertSoftwareReady(state)
-    const plan = state.software.pendingPlan
-    let batch
-    try {
-      batch = await quarantinePaths(state, plan)
-      await updateTask(state, (current) => {
-        current.software.lastBatchId = batch.id
-      })
-      const beforeVerification = await snapshotTree(state.root)
-      await verifyTarget(plan.verification)
-      const supplemental = await quarantineVerificationDebris(state, plan, batch, beforeVerification)
+    return withTaskLock(state, async () => {
+      // Reload under the task lock so hook evidence written while this process
+      // waited for the root lock is not overwritten by a stale snapshot.
+      const fresh = await loadTask(state.dataDir, state.id)
+      for (const key of Object.keys(state)) delete state[key]
+      Object.assign(state, fresh)
+      assertSoftwareReady(state)
+      const plan = state.software.pendingPlan
+      let batch
+      try {
+        batch = await quarantinePaths(state, plan)
+        await updateTask(state, (current) => {
+          current.software.lastBatchId = batch.id
+        })
+        const beforeVerification = await snapshotTree(state.root)
+        await verifyTarget(plan.verification)
+        const supplemental = await quarantineVerificationDebris(state, plan, batch, beforeVerification)
 
-      await disposeTaskScratch(state)
-      await updateTask(state, (current) => {
-        current.status = 'finalized'
-        current.software.postBatchId = supplemental.batchId
-      })
-      await appendAudit(state, {
-        action: 'finalize-software',
-        path: state.root,
-        reason: 'verification passed',
-        result: 'finalized',
-      })
-      const quarantineSkipped = batch.entries
-        .filter((entry) => entry.operation === 'skipped')
-        .map((entry) => ({ path: entry.source, reason: entry.reason ?? 'UNKNOWN' }))
-      return {
-        batchId: batch.id,
-        kept: plan.keep,
-        quarantined: batch.entries.filter((entry) => entry.operation === 'moved').map((entry) => entry.source),
-        quarantineSkipped,
-        postVerificationQuarantined: supplemental.quarantined,
-        verification: 'passed',
-      }
-    } catch (error) {
-      if (batch) {
-        try {
-          await restoreQuarantine(state.dataDir, batch.id)
+        await disposeTaskScratch(state)
+        await updateTask(state, (current) => {
+          current.status = 'finalized'
+          current.software.postBatchId = supplemental.batchId
+        })
+        await appendAudit(state, {
+          action: 'finalize-software',
+          path: state.root,
+          reason: 'verification passed',
+          result: 'finalized',
+        })
+        const quarantineSkipped = batch.entries
+          .filter((entry) => entry.operation === 'skipped')
+          .map((entry) => ({ path: entry.source, reason: entry.reason ?? 'UNKNOWN' }))
+        return {
+          batchId: batch.id,
+          kept: plan.keep,
+          quarantined: batch.entries.filter((entry) => entry.operation === 'moved').map((entry) => entry.source),
+          quarantineSkipped,
+          postVerificationQuarantined: supplemental.quarantined,
+          verification: 'passed',
+        }
+      } catch (error) {
+        if (batch) {
+          let restoreReport
+          try {
+            restoreReport = await restoreQuarantine(state.dataDir, batch.id)
+          } catch (restoreError) {
+            throw new WorkspaceSentinelError('VERIFICATION_ROLLBACK_FAILED', 'Verification and rollback both failed', {
+              cause: error.message,
+              restoreError: restoreError.message,
+              batchId: batch.id,
+            })
+          }
+          if (restoreReport.skipped.length > 0) {
+            await updateTask(state, (current) => {
+              current.status = 'rollback-incomplete'
+            })
+            throw new WorkspaceSentinelError(
+              'VERIFICATION_ROLLBACK_INCOMPLETE',
+              'Verification failed and some quarantined paths could not be restored',
+              { cause: error.message, batchId: batch.id, skipped: restoreReport.skipped },
+            )
+          }
           await updateTask(state, (current) => {
             current.status = 'verification-failed'
           })
-        } catch (restoreError) {
-          throw new WorkspaceSentinelError('VERIFICATION_ROLLBACK_FAILED', 'Verification and rollback both failed', {
-            cause: error.message,
-            restoreError: restoreError.message,
-            batchId: batch.id,
-          })
         }
+        throw error
       }
-      throw error
-    }
+    })
   })
 }

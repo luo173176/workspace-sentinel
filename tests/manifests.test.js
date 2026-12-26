@@ -59,7 +59,7 @@ test('Claude manifest uses exec-form hooks and includes SessionEnd only there', 
   })
 
 test('the shared Skill has valid frontmatter and all manifests parse', async () => {
-  const skill = await readFile('skills/workspace-sentinel/SKILL.md', 'utf8')
+  const skill = (await readFile('skills/workspace-sentinel/SKILL.md', 'utf8')).replace(/\r\n/g, '\n')
   assert.match(skill, /^---\nname: workspace-sentinel\ndescription: /)
   await readJson('package.json')
   await readJson('.codex-plugin/plugin.json')

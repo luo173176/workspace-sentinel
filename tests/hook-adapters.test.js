@@ -9,6 +9,7 @@ import { createTask, loadTask, updateTask } from '../src/core/task-store.js'
 import { observeCreated } from '../src/core/evidence.js'
 import { setArtifactPlan } from '../src/core/artifact.js'
 import { handleHookEvent, classifyAfterMissingShellDiff } from '../src/adapters/hook-common.js'
+import { tryLinkDir } from './helpers.js'
 
 async function testTask(t, mode = 'artifact') {
   const base = await mkdtemp(path.join(os.tmpdir(), 'sentinel-hook-'))
@@ -256,4 +257,25 @@ test('Bash rename of a preexisting file does not become agent-created deletion e
   const loaded = await loadTask(dataDir, state.id)
   assert.equal(loaded.evidence['draft.tmp'].class, 'preexisting')
   assert.equal(loaded.evidence['draft.tmp'].movedFrom, 'note.txt')
+})
+
+test('host cwd reported through a junction or symlink still associates the task', async (t) => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'sentinel-hook-link-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const realRoot = path.join(base, 'real')
+  const aliasRoot = path.join(base, 'alias')
+  const dataDir = path.join(base, 'data')
+  await mkdir(realRoot)
+  if (!(await tryLinkDir(realRoot, aliasRoot))) return t.skip('directory links unavailable')
+  const state = await createTask({ dataDir, root: realRoot, mode: 'artifact', sessionId: 'session-1' })
+  const target = path.join(aliasRoot, 'linked-create.txt')
+  await writeFile(target, 'created')
+
+  await handleHookEvent('claude', event('PostToolUse', aliasRoot, {
+    tool_name: 'Write',
+    tool_use_id: 'tool-alias',
+    tool_input: { file_path: target },
+  }), { dataDir })
+
+  assert.deepEqual(await evidenceKeys(dataDir, state.id), ['linked-create.txt'])
 })

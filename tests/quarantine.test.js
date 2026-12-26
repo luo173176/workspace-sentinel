@@ -10,7 +10,6 @@ import {
   readFile,
   rename as fsRename,
   rm,
-  symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
@@ -22,6 +21,7 @@ import {
   restoreQuarantine,
   purgeQuarantine,
 } from '../src/core/quarantine.js'
+import { tryLinkFile } from './helpers.js'
 
 async function exists(target) {
   try {
@@ -141,7 +141,7 @@ test('symlink replacement is rejected without touching the external target', asy
   const outside = path.join(base, 'outside.txt')
   await writeFile(outside, 'outside')
   await unlink(source)
-  await symlink(outside, source)
+  if (!(await tryLinkFile(outside, source))) return t.skip('file links unavailable')
 
   await assert.rejects(quarantinePaths(state, plan), { code: 'QUARANTINE_INCOMPLETE' })
   assert.equal(await readFile(outside, 'utf8'), 'outside')
@@ -171,4 +171,19 @@ test('restore never overwrites an unexpectedly recreated source', async (t) => {
   assert.equal(report.skipped[0].reason, 'RESTORE_TARGET_EXISTS')
   assert.equal(await readFile(source, 'utf8'), 'new user work')
   assert.equal(await readFile(batch.entries[0].quarantinePath, 'utf8'), 'content:src/index.js')
+})
+
+test('restore recovers an entry left pending by a crash between rename and journal write', async (t) => {
+  const { root, dataDir, state } = await setup(t)
+  const plan = await approvedPlan(state, root, ['src/index.js'])
+  const batch = await quarantinePaths(state, plan)
+  const batchFile = path.join(dataDir, 'quarantine/batches', batch.id, 'batch.json')
+  const journal = JSON.parse(await readFile(batchFile, 'utf8'))
+  journal.entries[0].operation = 'pending'
+  await writeFile(batchFile, JSON.stringify(journal, null, 2))
+
+  const report = await restoreQuarantine(dataDir, batch.id)
+
+  assert.deepEqual(report.restored, [path.join(root, 'src/index.js')])
+  assert.equal(await readFile(path.join(root, 'src/index.js'), 'utf8'), 'content:src/index.js')
 })

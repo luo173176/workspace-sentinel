@@ -2,7 +2,7 @@
 
 ## 状态
 
-DSH 仍处于技术预览。本仓库只做了离线 Cordis 接口模拟测试，没有在真实 DSH 运行时加载过，因此没有声明 `engines.dsh`。以下命令来自官方当前文档，实际兼容性需由你的 DSH 版本验证；不要把它视为已验证的生产兼容声明。
+DSH 仍处于技术预览。本仓库已在 DSH 0.2.2-rc.5（Windows headless 档案）上完成真实加载与端到端验证，并声明 `engines.dsh` 为 `^0.2.2-rc.5 || ^0.3.0-rc.3`；验证边界见 `VALIDATION.md`。以下命令来自官方文档，其他 DSH 版本的实际兼容性仍需自行验证。
 
 ## 从本地 checkout 安装
 
@@ -62,5 +62,5 @@ dsh plugin --profile workspace-sentinel remove dsh-workspace-sentinel
 - 插件只注册 `tools/pre-execute`、`tools/result`、`session/event` 和 `session/disposed` 这些通用事件。
 - 不占用单槽 `fs/*-intent` waterfall，避免与其他文件策略插件冲突。
 - 软件项目的 `finalize` 命令会请求宿主审批；若没有已批准计划，直接拒绝。DSH 没有审批通道时，`ask` 会按宿主规则被拒绝。
-- 普通内容产物在正常完成的回合结束时可以自动精简已选定的单版本；多候选仍必须由用户选择。
+- 普通内容产物不会在回合结束时自动精简，必须显式运行 `finalize`；多候选仍必须由用户选择。
 - 若当前 DSH 版本的字段或事件签名不同，请先记录为未通过验证，不要用模拟测试替代真实兼容性结论。

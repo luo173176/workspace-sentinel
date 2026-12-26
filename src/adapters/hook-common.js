@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 
 import {
   diffSnapshots,
@@ -16,6 +16,7 @@ import {
   disposeTaskScratch,
   loadTask,
   updateTask,
+  withTaskLock,
 } from '../core/task-store.js'
 
 const SCRATCH_SEGMENTS = new Set(['tmp', 'temp', 'scratch', 'debug'])
@@ -68,7 +69,12 @@ async function listTasks(dataDir) {
 export async function findTaskForHook(dataDir, input) {
   const tasks = await listTasks(dataDir)
   if (tasks.length === 0) return null
-  const cwd = path.resolve(input.cwd ?? process.cwd())
+  let cwd = path.resolve(input.cwd ?? process.cwd())
+  try {
+    cwd = await realpath(cwd)
+  } catch {
+    // A cwd that no longer exists cannot match any task root; keep the lexical path.
+  }
   const exact = tasks
     .filter((task) => task.sessionId === input.session_id && containsPath(path, task.root, cwd))
     .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)))
@@ -137,12 +143,29 @@ function directWritePaths(input) {
   return []
 }
 
-function absoluteTargets(state, input, candidates) {
-  return candidates
-    .map((candidate) => path.isAbsolute(candidate)
+async function realResolve(target) {
+  try {
+    return await realpath(target)
+  } catch {
+    // A new file does not exist yet: resolve its parent directory instead.
+  }
+  try {
+    return path.join(await realpath(path.dirname(target)), path.basename(target))
+  } catch {
+    return target
+  }
+}
+
+async function absoluteTargets(state, input, candidates) {
+  const targets = []
+  for (const candidate of candidates) {
+    const lexical = path.isAbsolute(candidate)
       ? path.resolve(candidate)
-      : path.resolve(input.cwd ?? state.root, candidate))
-    .filter((target) => containsPath(path, state.root, target))
+      : path.resolve(input.cwd ?? state.root, candidate)
+    const target = await realResolve(lexical)
+    if (containsPath(path, state.root, target)) targets.push(target)
+  }
+  return targets
 }
 
 function isDeclaredKeep(state, target) {
@@ -292,8 +315,33 @@ export async function handleHookEvent(host, input, dependencies = {}) {
     return contextResult(host, 'UserPromptSubmit', sessionContext())
   }
 
+  // Hosts may report a symlinked/junction path while task roots are stored as
+  // real paths (macOS /tmp, /var; Windows junctions). Normalize once here so
+  // task lookup and relative write targets agree with the stored root.
+  if (typeof input.cwd === 'string' && input.cwd) {
+    let cwd = path.resolve(input.cwd)
+    try {
+      cwd = await realpath(cwd)
+    } catch {
+      // Keep the lexical path if it cannot be resolved.
+    }
+    if (cwd !== input.cwd) input = { ...input, cwd }
+  }
+
   const state = dependencies.state ?? await findTaskForHook(dataDir, input)
   if (!state) return {}
+
+  const runWithFreshState = (operation) => withTaskLock(state, async () => {
+    let fresh
+    try {
+      fresh = await loadTask(dataDir, state.id)
+    } catch {
+      return {}
+    }
+    // A hook that raced with finalization must not resurrect a finished task.
+    if (!ACTIVE_STATUSES.has(fresh.status)) return {}
+    return operation(fresh)
+  })
 
   if (eventName === 'PreToolUse') {
     if (input.tool_name === 'Bash') {
@@ -304,7 +352,7 @@ export async function handleHookEvent(host, input, dependencies = {}) {
         `Bash writes are observable only when a before/after snapshot is available. Prefer ${state.scratchDir} for temporary output; files whose creation cannot be attributed stay unknown and are never deleted.`,
       )
     }
-    const targets = absoluteTargets(state, input, directWritePaths(input))
+    const targets = await absoluteTargets(state, input, directWritePaths(input))
     const blocked = targets.find((target) => isScratchPath(state, target))
     if (blocked) {
       return denyResult(host,
@@ -314,20 +362,22 @@ export async function handleHookEvent(host, input, dependencies = {}) {
   }
 
   if (eventName === 'PostToolUse') {
-    if (input.tool_name === 'Bash') {
-      await recordShellDiff(state, input)
+    return runWithFreshState(async (current) => {
+      if (input.tool_name === 'Bash') {
+        await recordShellDiff(current, input)
+        return {}
+      }
+      let changed = false
+      for (const target of await absoluteTargets(current, input, directWritePaths(input))) {
+        if (await recordPath(current, target, input.tool_use_id)) changed = true
+      }
+      if (changed) await updateTask(current, () => {})
       return {}
-    }
-    let changed = false
-    for (const target of absoluteTargets(state, input, directWritePaths(input))) {
-      if (await recordPath(state, target, input.tool_use_id)) changed = true
-    }
-    if (changed) await updateTask(state, () => {})
-    return {}
+    })
   }
 
   if (eventName === 'Stop') {
-    return stopReminder(state, input)
+    return runWithFreshState((current) => stopReminder(current, input))
   }
 
   if (eventName === 'SessionEnd' && host === 'claude') {

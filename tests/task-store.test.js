@@ -13,10 +13,12 @@ import {
   updateTask,
   setTaskMode,
   withRootLock,
+  withTaskLock,
   assertFingerprintCurrent,
   taskScratchPath,
   disposeTaskScratch,
 } from '../src/core/task-store.js'
+import { tryLinkDir } from './helpers.js'
 
 async function setup(t, mode = 'audit') {
   const base = await mkdtemp(path.join(os.tmpdir(), 'sentinel-store-'))
@@ -192,12 +194,57 @@ test('loadTask rejects state paths that do not belong to the requested task', as
 
 test('loadTask accepts an equivalent data directory reached through a symlink', async (t) => {
   const { base, dataDir, state } = await setup(t)
-  const { symlink } = await import('node:fs/promises')
   const alias = path.join(base, 'data-alias')
-  await symlink(dataDir, alias, 'dir')
+  if (!(await tryLinkDir(dataDir, alias))) return t.skip('directory links unavailable')
 
   const loaded = await loadTask(alias, state.id)
   assert.equal(loaded.id, state.id)
+})
+
+test('withRootLock refuses a freshly opened lock whose metadata is not written yet', async (t) => {
+  const { state } = await setup(t, 'software')
+  const lockPath = lockPathFor(state)
+  await mkdir(path.dirname(lockPath), { recursive: true })
+  const { open } = await import('node:fs/promises')
+  const handle = await open(lockPath, 'wx', 0o600)
+  try {
+    await assert.rejects(withRootLock(state, async () => {}), { code: 'TASK_ROOT_LOCKED' })
+  } finally {
+    await handle.close()
+    await rm(lockPath, { force: true })
+  }
+})
+
+test('withRootLock does not remove a lock that was replaced by another owner', async (t) => {
+  const { state } = await setup(t, 'software')
+  const lockPath = lockPathFor(state)
+  await withRootLock(state, async () => {
+    await writeFile(lockPath, JSON.stringify({
+      taskId: 'other',
+      pid: process.pid,
+      nonce: 'other',
+      createdAt: new Date().toISOString(),
+    }))
+  })
+  const held = JSON.parse(await readFile(lockPath, 'utf8'))
+  assert.equal(held.nonce, 'other')
+  await rm(lockPath, { force: true })
+})
+
+test('withTaskLock waits for a live owner and then proceeds', async (t) => {
+  const { state } = await setup(t, 'software')
+  const order = []
+  const first = withTaskLock(state, async () => {
+    order.push('first')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    order.push('first-end')
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const second = withTaskLock(state, async () => {
+    order.push('second')
+  })
+  await Promise.all([first, second])
+  assert.deepEqual(order, ['first', 'first-end', 'second'])
 })
 
 test('scratch disposal is safe to repeat after the scratch directory is gone', async (t) => {

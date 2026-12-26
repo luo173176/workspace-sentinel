@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { lstat, readdir } from 'node:fs/promises'
 
 import { WorkspaceSentinelError } from './errors.js'
-import { minimalEnvironment, terminateChild } from './child-process.js'
+import { minimalEnvironment, terminateTree } from './child-process.js'
 import { classifyPath, fingerprintFile } from './evidence.js'
 import {
   assertNoLinkComponents,
@@ -150,7 +150,10 @@ export async function createSoftwarePlan(state, input) {
     quarantine,
     verification: normalizeVerification(state, input.verification),
     cloud: normalizeCloud(state, input.cloud),
-    includesVcs: quarantine.some((target) => hasVcsSegment(state, target)),
+    // A quarantined directory can contain a nested VCS checkout, so inspect
+    // every collected file, not only the top-level quarantine paths.
+    includesVcs: quarantine.some((target) => hasVcsSegment(state, target)) ||
+      Object.keys(fingerprints).some((target) => hasVcsSegment(state, target)),
     fingerprints,
   }
   plan.digest = digestPlan(plan)
@@ -215,32 +218,44 @@ export async function recordCloudVerification(state, evidence) {
 
 async function executeReadback(command) {
   await new Promise((resolve, reject) => {
+    const detached = process.platform !== 'win32'
     const child = spawn(command.argv[0], command.argv.slice(1), {
       cwd: command.cwd,
       env: minimalEnvironment(),
       shell: false,
+      detached,
       stdio: 'ignore',
     })
+    let settled = false
     let timedOut = false
-    const timer = setTimeout(() => {
+    let timer
+    const timeoutError = () => new WorkspaceSentinelError('CLOUD_READBACK_TIMEOUT', 'Cloud readback timed out')
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve()
+    }
+    timer = setTimeout(() => {
       timedOut = true
-      terminateChild(child).catch(() => {})
+      terminateTree(child)
+        .catch(() => {})
+        .finally(() => finish(timeoutError()))
     }, command.timeoutMs)
 
     child.once('error', (error) => {
-      clearTimeout(timer)
-      reject(new WorkspaceSentinelError('CLOUD_READBACK_FAILED', 'Cloud readback could not start', {
+      finish(new WorkspaceSentinelError('CLOUD_READBACK_FAILED', 'Cloud readback could not start', {
         cause: error.message,
       }))
     })
     child.once('close', (code) => {
-      clearTimeout(timer)
       if (timedOut) {
-        reject(new WorkspaceSentinelError('CLOUD_READBACK_TIMEOUT', 'Cloud readback timed out'))
+        finish(timeoutError())
       } else if (code !== 0) {
-        reject(new WorkspaceSentinelError('CLOUD_READBACK_FAILED', `Cloud readback exited with ${code}`))
+        finish(new WorkspaceSentinelError('CLOUD_READBACK_FAILED', `Cloud readback exited with ${code}`))
       } else {
-        resolve()
+        finish()
       }
     })
   })

@@ -7,6 +7,7 @@ import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promise
 import { createTask } from '../src/core/task-store.js'
 import { createSoftwarePlan, approveSoftwarePlan } from '../src/core/software-plan.js'
 import { finalizeSoftware } from '../src/core/software.js'
+import { restoreQuarantine, purgeQuarantine } from '../src/core/quarantine.js'
 
 const fixture = (name) => path.resolve(`tests/fixtures/${name}`)
 
@@ -133,4 +134,42 @@ test('verification renaming a preexisting file never quarantines the moved conte
 
   assert.deepEqual(report.postVerificationQuarantined, [])
   assert.equal(await readFile(path.join(root, 'run-cache.tmp'), 'utf8'), 'user note')
+})
+
+test('a file added to a quarantined directory after planning is detected and left in place', async (t) => {
+  const { root, state } = await setup(t)
+  await planFor(state, root)
+  await writeFile(path.join(root, 'src', 'added-after-plan.env'), 'SECRET=1')
+
+  const report = await finalizeSoftware(state)
+
+  assert.deepEqual(report.quarantineSkipped, [
+    { path: path.join(root, 'src'), reason: 'FILE_CHANGED_AFTER_PLAN' },
+  ])
+  assert.equal(await readFile(path.join(root, 'src', 'added-after-plan.env'), 'utf8'), 'SECRET=1')
+  assert.equal(await readFile(path.join(root, 'src', 'index.js'), 'utf8'), 'source')
+})
+
+test('partial rollback is reported, stays retryable, and blocks purge', async (t) => {
+  const { root, dataDir, state } = await setup(t, [
+    "import { mkdirSync, writeFileSync } from 'node:fs'",
+    "mkdirSync('src', { recursive: true })",
+    "writeFileSync('src/new-during-verify.txt', 'x')",
+    'process.exit(1)',
+  ].join('\n'))
+  await planFor(state, root)
+
+  await assert.rejects(finalizeSoftware(state), { code: 'VERIFICATION_ROLLBACK_INCOMPLETE' })
+  const batchId = state.software.lastBatchId
+  const batchFile = path.join(dataDir, 'quarantine', 'batches', batchId, 'batch.json')
+  assert.equal(state.status, 'rollback-incomplete')
+  assert.equal(JSON.parse(await readFile(batchFile, 'utf8')).status, 'partially-restored')
+  await assert.rejects(purgeQuarantine(dataDir, batchId), { code: 'QUARANTINE_BATCH_INCOMPLETE' })
+
+  // Removing the conflicting path lets a later restore retry and succeed.
+  await rm(path.join(root, 'src'), { recursive: true, force: true })
+  const report = await restoreQuarantine(dataDir, batchId)
+  assert.deepEqual(report.restored, [path.join(root, 'src')])
+  assert.equal(await readFile(path.join(root, 'src', 'index.js'), 'utf8'), 'source')
+  assert.equal(JSON.parse(await readFile(batchFile, 'utf8')).status, 'restored')
 })

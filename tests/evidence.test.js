@@ -12,6 +12,7 @@ import {
   observeCreated,
   classifyPath,
 } from '../src/core/evidence.js'
+import { tryLinkDir } from './helpers.js'
 
 async function tempRoot(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sentinel-evidence-'))
@@ -53,8 +54,7 @@ test('snapshotTree does not follow symbolic links', async (t) => {
   const root = await tempRoot(t)
   const outside = await tempRoot(t)
   await writeFile(path.join(outside, 'secret.txt'), 'outside')
-  const { symlink } = await import('node:fs/promises')
-  await symlink(outside, path.join(root, 'linked'), 'dir')
+  if (!(await tryLinkDir(outside, path.join(root, 'linked')))) return t.skip('directory links unavailable')
 
   assert.deepEqual(await snapshotTree(root), {})
 })

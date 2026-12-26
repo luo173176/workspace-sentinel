@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
-import { mkdtemp, mkdir, writeFile, symlink, lstat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, lstat } from 'node:fs/promises'
 
 import { WorkspaceSentinelError } from '../src/core/errors.js'
 import {
@@ -14,6 +14,7 @@ import {
   assertTreeNoMounts,
   hasProtectedSegment,
 } from '../src/core/paths.js'
+import { tryLinkDir } from './helpers.js'
 
 test('WorkspaceSentinelError exposes stable error details', () => {
   const error = new WorkspaceSentinelError('TEST_CODE', 'broken', { path: '/tmp/x' })
@@ -66,7 +67,7 @@ test('assertNoLinkComponents rejects a symlinked parent', async () => {
   await mkdir(root)
   await mkdir(outside)
   await writeFile(path.join(outside, 'file.txt'), 'keep')
-  await symlink(outside, path.join(root, 'linked'), 'dir')
+  if (!(await tryLinkDir(outside, path.join(root, 'linked')))) return t.skip('directory links unavailable')
 
   await assert.rejects(
     assertNoLinkComponents(root, path.join(root, 'linked/file.txt')),

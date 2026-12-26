@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
-import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 
 import { createTask } from '../src/core/task-store.js'
 import { observeCreated } from '../src/core/evidence.js'
@@ -11,6 +11,7 @@ import {
   selectArtifactFinal,
   finalizeArtifact,
 } from '../src/core/artifact.js'
+import { tryLinkDir } from './helpers.js'
 
 async function setup(t) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'sentinel-artifact-'))
@@ -139,7 +140,7 @@ test('a symlinked parent rejects the plan without touching its target', async (t
   await mkdir(outside)
   const target = path.join(outside, 'keep.txt')
   await writeFile(target, 'outside data')
-  await symlink(outside, path.join(root, 'linked'), 'dir')
+  if (!(await tryLinkDir(outside, path.join(root, 'linked')))) return t.skip('directory links unavailable')
 
   await assert.rejects(setArtifactPlan(state, {
     candidates: [{ path: finalPath, support: [] }],

@@ -45,7 +45,6 @@ test('one-shot verification enforces its timeout', async (t) => {
 
 test('long-running readiness succeeds and cleans up only its own child', async (t) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'sentinel-verify-server-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
   const pidFile = path.join(cwd, 'owned.pid')
   const readyFile = path.join(cwd, 'owned.ready')
   const unrelatedPidFile = path.join(cwd, 'unrelated.pid')
@@ -53,7 +52,13 @@ test('long-running readiness succeeds and cleans up only its own child', async (
     cwd,
     stdio: 'ignore',
   })
-  t.after(() => unrelated.kill('SIGTERM'))
+  t.after(async () => {
+    if (unrelated.exitCode === null && unrelated.signalCode === null) {
+      unrelated.kill('SIGTERM')
+      await new Promise((resolve) => unrelated.once('exit', resolve))
+    }
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   await new Promise((resolve) => setTimeout(resolve, 100))
 
   await verifyTarget({

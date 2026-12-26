@@ -13,7 +13,7 @@ Resolve the plugin root in this order:
 
 1. `CLAUDE_PLUGIN_ROOT` for Claude Code.
 2. `PLUGIN_ROOT` for Codex.
-3. The directory two levels above this Skill file for direct or DSH use.
+3. The plugin root, three directories above this `SKILL.md` (two levels above the `skills/workspace-sentinel/` skill directory), for direct or DSH use.
 
 Resolve the plugin data directory in this order:
 
@@ -131,7 +131,7 @@ A successful upload command or Agent claim is not enough. `.git` quarantine requ
 node "$CLI" finalize --data-dir "$DATA" --task "<task id>"
 ```
 
-If verification fails, the CLI restores quarantine. Report the error instead of retrying destructive cleanup. On success, report `quarantineSkipped` separately: those entries changed after planning and remain in place, so never claim that all planned source files were isolated.
+If verification fails, the CLI restores quarantine. Report the error instead of retrying destructive cleanup. If the error is `VERIFICATION_ROLLBACK_INCOMPLETE`, some paths could not be restored because a conflict exists at their original location: report `details.batchId` and `details.skipped`, do not purge, and tell the user to resolve the conflict and run `restore --batch <batch id>` again. On success, report `quarantineSkipped` separately: those entries changed after planning and remain in place, so never claim that all planned source files were isolated.
 
 ## Recovery
 

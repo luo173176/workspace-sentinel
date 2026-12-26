@@ -7,9 +7,11 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   unlink,
   writeFile,
 } from 'node:fs/promises'
+import { scheduler } from 'node:timers/promises'
 
 import { WorkspaceSentinelError } from './errors.js'
 import { fingerprintFile, snapshotTree } from './evidence.js'
@@ -145,14 +147,6 @@ function pidIsAlive(pid) {
   }
 }
 
-async function readLockMetadata(lockPath) {
-  try {
-    return JSON.parse(await readFile(lockPath, 'utf8'))
-  } catch {
-    return null
-  }
-}
-
 function lockedError(state, lockPath) {
   return new WorkspaceSentinelError('TASK_ROOT_LOCKED', 'Another task is finalizing this root', {
     root: state.realRoot,
@@ -160,44 +154,144 @@ function lockedError(state, lockPath) {
   })
 }
 
+const STALE_LOCK_GRACE_MS = 5_000
+
+async function acquireLock(lockPath, metadata, makeLockedError, waitMs = 0) {
+  await mkdir(path.dirname(lockPath), { recursive: true })
+  const nonce = randomUUID()
+  const payload = JSON.stringify({
+    ...metadata,
+    pid: process.pid,
+    nonce,
+    createdAt: new Date().toISOString(),
+  })
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    try {
+      const handle = await open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(payload)
+      } finally {
+        await handle.close()
+      }
+      return nonce
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+
+    let raw
+    try {
+      raw = await readFile(lockPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      throw error
+    }
+    let existing = null
+    try {
+      existing = JSON.parse(raw)
+    } catch {
+      existing = null
+    }
+    let stale
+    if (existing && typeof existing === 'object') {
+      stale = !pidIsAlive(existing.pid)
+    } else {
+      // The owner may still be writing metadata right after open('wx').
+      // Only an old unreadable lock is treated as abandoned.
+      try {
+        const info = await stat(lockPath)
+        stale = Date.now() - info.mtimeMs >= STALE_LOCK_GRACE_MS
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        throw error
+      }
+    }
+    if (!stale) {
+      if (Date.now() < deadline) {
+        await scheduler.wait(25)
+        continue
+      }
+      throw makeLockedError()
+    }
+
+    // Reclaim by renaming the stale file. Rename is atomic, so only one
+    // reclaimer wins; re-reading the moved file proves we took the same lock.
+    const tomb = `${lockPath}.${randomUUID()}.stale`
+    try {
+      await rename(lockPath, tomb)
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      throw error
+    }
+    let movedRaw = null
+    try {
+      movedRaw = await readFile(tomb, 'utf8')
+    } catch {
+      movedRaw = null
+    }
+    if (movedRaw !== raw) {
+      // A fresh lock replaced the stale one in between; put it back.
+      try {
+        await rename(tomb, lockPath)
+      } catch {
+        // If restoring is impossible, fail closed below.
+      }
+      if (Date.now() < deadline) {
+        await scheduler.wait(25)
+        continue
+      }
+      throw makeLockedError()
+    }
+    await rm(tomb, { force: true })
+  }
+}
+
+async function releaseLock(lockPath, nonce) {
+  try {
+    const raw = await readFile(lockPath, 'utf8')
+    let current = null
+    try {
+      current = JSON.parse(raw)
+    } catch {
+      current = null
+    }
+    if (current?.nonce === nonce) await unlink(lockPath)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+}
+
 export async function withRootLock(state, operation) {
   const locksDir = path.join(state.dataDir, 'locks')
-  await mkdir(locksDir, { recursive: true })
   const key = createHash('sha256').update(state.realRoot).digest('hex')
   const lockPath = path.join(locksDir, `${key}.lock`)
-  let handle
+  const nonce = await acquireLock(
+    lockPath,
+    { taskId: state.id, root: state.realRoot },
+    () => lockedError(state, lockPath),
+  )
   try {
-    handle = await open(lockPath, 'wx', 0o600)
-  } catch (error) {
-    if (error?.code !== 'EEXIST') throw error
-    // A lock from a process that is gone (crash) must not block forever.
-    // Reclaim it once, then retry; a live owner still wins the race below.
-    const existing = await readLockMetadata(lockPath)
-    const stale = !existing || !pidIsAlive(existing.pid)
-    if (!stale) throw lockedError(state, lockPath)
-    try {
-      await unlink(lockPath)
-    } catch (unlinkError) {
-      if (unlinkError?.code !== 'ENOENT') throw unlinkError
-    }
-    try {
-      handle = await open(lockPath, 'wx', 0o600)
-    } catch (retryError) {
-      if (retryError?.code === 'EEXIST') throw lockedError(state, lockPath)
-      throw retryError
-    }
-  }
-
-  try {
-    await handle.writeFile(JSON.stringify({ taskId: state.id, pid: process.pid, createdAt: new Date().toISOString() }))
     return await operation()
   } finally {
-    await handle.close()
-    try {
-      await unlink(lockPath)
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error
-    }
+    await releaseLock(lockPath, nonce)
+  }
+}
+
+export async function withTaskLock(state, operation, waitMs = 2_000) {
+  const lockPath = path.join(state.taskDir, 'state.lock')
+  const nonce = await acquireLock(
+    lockPath,
+    { taskId: state.id, kind: 'state' },
+    () => new WorkspaceSentinelError('TASK_STATE_LOCKED', 'Task state is being updated by another process', {
+      taskId: state.id,
+      lockPath,
+    }),
+    waitMs,
+  )
+  try {
+    return await operation()
+  } finally {
+    await releaseLock(lockPath, nonce)
   }
 }
 

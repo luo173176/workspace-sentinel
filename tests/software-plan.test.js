@@ -26,8 +26,8 @@ async function setup(t) {
   return { base, root, dataDir, state }
 }
 
-function command(root, code = 'process.exit(0)') {
-  return { argv: [process.execPath, '-e', code], cwd: root, timeoutMs: 2_000 }
+function command(root, code = 'process.exit(0)', timeoutMs = 2_000) {
+  return { argv: [process.execPath, '-e', code], cwd: root, timeoutMs }
 }
 
 function input(root, cloud = { intent: 'none' }) {
@@ -156,6 +156,42 @@ test('VCS quarantine requires readback rather than user confirmation', async (t)
   })
 
   assert.throws(() => assertSoftwareReady(refreshed), { code: 'VCS_READBACK_REQUIRED' })
+})
+
+test('a nested .git inside a quarantined directory still requires readback', async (t) => {
+  const { root, state } = await setup(t)
+  await mkdir(path.join(root, 'src', '.git'), { recursive: true })
+  await writeFile(path.join(root, 'src', '.git', 'config'), '[core]')
+  const refreshed = await createTask({ dataDir: state.dataDir, root, mode: 'software', sessionId: 's2' })
+  const plan = await createSoftwarePlan(refreshed, input(root, { intent: 'required', destination: 'mock://git/nested' }))
+
+  assert.equal(plan.includesVcs, true)
+  await approved(refreshed, plan)
+  await recordCloudVerification(refreshed, {
+    planId: plan.id,
+    digest: plan.digest,
+    method: 'user-confirmed',
+    reference: 'user says remote exists',
+  })
+  assert.throws(() => assertSoftwareReady(refreshed), { code: 'VCS_READBACK_REQUIRED' })
+})
+
+test('readback timeout terminates the command instead of waiting for it', async (t) => {
+  const { root, state } = await setup(t)
+  const cloud = {
+    intent: 'required',
+    destination: 'mock://bucket/slow',
+    readback: command(root, 'setTimeout(() => {}, 5000)', 150),
+  }
+  const plan = await createSoftwarePlan(state, input(root, cloud))
+  await approved(state, plan)
+
+  const started = Date.now()
+  await assert.rejects(runCloudReadback(state, { planId: plan.id, digest: plan.digest }), {
+    code: 'CLOUD_READBACK_TIMEOUT',
+  })
+  assert.ok(Date.now() - started < 3000, 'timeout must not wait for the child to exit naturally')
+  assert.throws(() => assertSoftwareReady(state), { code: 'CLOUD_VERIFICATION_REQUIRED' })
 })
 
 test('unknown files cannot enter a quarantine plan', async (t) => {

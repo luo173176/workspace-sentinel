@@ -81,7 +81,7 @@ not run: no live DSH runtime
 
 > 更新（2026-11-23）：已在真实 DSH 运行时完成验证，见文末「真实 DSH 验证（2026-11-23）」；以下为历史记录。
 
-`dsh` 不在当前环境 PATH 中，因此没有运行 `dsh plugin --profile ... add`、`dsh --profile ... --dump-config` 或真实会话。DSH 适配器只通过模拟 Cordis `ctx.on` 与工具/会话事件测试。`engines.dsh` 故意未声明，不声称生产兼容。
+`dsh` 不在当前环境 PATH 中，因此没有运行 `dsh plugin --profile ... add`、`dsh --profile ... --dump-config` 或真实会话。DSH 适配器只通过模拟 Cordis `ctx.on` 与工具/会话事件测试。`engines.dsh` 故意未声明，不声称生产兼容。（该历史说明已被文末 2026-11-23 真实 DSH 验证覆盖：现已声明 `engines.dsh`。）
 ## 已知验证边界
 
 - Codex hooks 已安装但未信任、未在真实回合中触发；Shell 写入的观察仍受快照可用性限制。
@@ -162,3 +162,29 @@ dsh plugin --profile ws-hl add <repo>
 - 交互式档案（web/tui）多回合长会话：not run —— 仅用 headless 一次性回合验证真实宿主行为。
 - Linux/macOS 上的 DSH 真实运行：not run —— 本机为 Windows。
 - Windows 符号链接类用例：not run —— 当前账户无创建符号链接权限（EPERM）。
+
+## 审查修复与回归（2026-12-27）
+
+针对代码审查复现的问题完成修复，并补充回归测试：
+
+1. 部分回滚不再被隐藏：`finalizeSoftware` 检查 `restoreQuarantine` 报告，存在跳过条目时返回 `VERIFICATION_ROLLBACK_INCOMPLETE`（含 `batchId` 与 `skipped`），任务状态记为 `rollback-incomplete`；`restore-skipped` 条目保持可重试，冲突解除后再次 `restore` 可成功；未完成恢复的批次禁止 `purge`（`QUARANTINE_BATCH_INCOMPLETE`）；`pending` 条目（rename 后、日志落盘前崩溃）可由 `restore` 恢复。
+2. VCS 门禁覆盖嵌套路径：`includesVcs` 现在检查隔离目录内收集到的全部文件，`sub/.git` 等嵌套仓库同样强制 `readback`。
+3. 目录隔离计划后变更：`quarantinePaths` 在移动前比较当前文件集合与计划指纹集合，计划后新增的文件（含 `.env`、嵌套 `.git`）会触发 `FILE_CHANGED_AFTER_PLAN` 并保留原目录。
+4. `cloud-readback` 超时：改用 `terminateTree`（Windows `taskkill /T /F`，POSIX 进程组），超时独立 reject，不再等待子进程自然退出；`terminateChild` 在 Windows 上也会结束目标进程；spawn 失败（无 pid）时终止逻辑安全返回。
+5. 根锁与任务锁：新锁在元数据写入前不会被误判为陈旧锁；陈旧锁通过原子 rename 回收并校验内容；释放时校验 nonce，不删除已被替换的锁；hook 的 PostToolUse/Stop 与 finalize 共用任务锁并在锁内重新加载状态，避免并发读改写丢失证据或复活已结束任务。
+6. 符号链接/junction 工作区：hook 关联与写入目标解析均做 `realpath`（新文件解析父目录），macOS `/tmp`、`/var` 与 Windows junction 路径可正常关联。
+7. 其他：`finalizeArtifact` 将 `MOUNT_NOT_ALLOWED` 作为跳过项；`minimalEnvironment` 补充 `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TMPDIR`；未选中候选的 support 文件纳入清理；`purge` 先删除目录再写审计；文档修正 DSH 验证状态、回合结束自动精简的过时描述与 Skill 根目录层级说明，并补充确认门禁的信任边界。
+8. Windows 测试基线：目录符号链接用例改用 junction，文件符号链接不可用时跳过；修正临时目录断言、CLI 计划占位符转义、SKILL.md CRLF 归一化与长驻验证测试清理顺序；`npm test` 脚本改为 `node --test --test-timeout=30000 --test-force-exit`。
+
+本机复跑（Windows，Node.js v22.24.0）：
+
+```text
+$ npm test
+# tests 125
+# pass 120
+# fail 0
+# cancelled 0
+# skipped 5   (4 个 Unix-only 挂载/进程组用例 + 1 个 Windows 文件符号链接权限用例)
+```
+
+未在 Linux/macOS 实机复跑；新增的 POSIX 进程组与 junction/符号链接路径逻辑依赖单元测试与代码路径验证。

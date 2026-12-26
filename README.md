@@ -73,7 +73,7 @@ claude --plugin-dir /path/to/workspace-sentinel
 
 ### DeepSeek Harness
 
-DSH 目前仍为技术预览，本仓库没有在真实 DSH 运行时验证。安装命令：
+DSH 目前仍为技术预览；本仓库已在 DSH 0.2.2-rc.5 的 headless 档案上完成真实运行验证，边界见 `VALIDATION.md`。安装命令：
 
 ```bash
 dsh plugin --profile workspace-sentinel add /path/to/workspace-sentinel
@@ -107,6 +107,8 @@ node "$PLUGIN_ROOT/src/cli.js" purge --data-dir "$PLUGIN_DATA" --batch "<batch i
 
 `restore` 只恢复隔离批次并避免覆盖后来重新出现的源文件。`purge` 是单独的永久操作，不能随任务结束自动触发。内容产物的永久删除与软件 quarantine 是两套不同路径，不要混用。
 
+恢复被冲突阻挡的条目会保持可重试：处理掉冲突路径后再次执行 `restore` 即可。仍处于 `partially-restored` 或 `rollback-incomplete` 的批次不能直接 `purge`，必须先完成恢复。
+
 ## 数据位置
 
 - Codex：`PLUGIN_ROOT` / `PLUGIN_DATA`，兼容 `CLAUDE_PLUGIN_*`。
@@ -122,6 +124,7 @@ node "$PLUGIN_ROOT/src/cli.js" purge --data-dir "$PLUGIN_DATA" --batch "<batch i
 - 任务前已有的文件和未观察到的新文件永不永久删除。
 - 文件在计划后发生变化会被跳过；符号链接组件、跨文件系统挂载点和状态文件中的越界路径拒绝处理；`.env`、凭据、VCS 和宿主状态受保护。
 - 软件 quarantine 可恢复，且不自动清空。
+- 用户选择、计划批准、云端确认由 Skill 流程约束：CLI 的 `--by user`、`approve-plan`、`cloud-verified` 只是参数，Agent 理论上可以自行调用；宿主提供审批通道时会额外请求宿主确认（如 DSH 的 software finalize `ask`），但这不是加密级强制。
 - hooks are not a security sandbox / 钩子不是安全沙箱。它们降低误操作概率，但不能阻止所有 Shell 写入，也不能替代宿主沙箱、权限或用户审查。
 - Codex 的 Bash 不解析命令内容，只提供 scratch 指引并依赖前后快照；快照缺失时文件保持 unknown。
 

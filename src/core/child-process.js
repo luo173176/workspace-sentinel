@@ -3,7 +3,10 @@ import { scheduler } from 'node:timers/promises'
 
 export function minimalEnvironment() {
   const env = {}
-  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP']) {
+  for (const key of [
+    'PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
+    'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+  ]) {
     if (process.env[key]) env[key] = process.env[key]
   }
   return env
@@ -17,9 +20,12 @@ function waitForClose(child) {
   return new Promise((resolve) => child.once('close', resolve))
 }
 
-async function taskkillTree(child) {
+async function taskkill(child, tree) {
+  const args = ['/pid', String(child.pid)]
+  if (tree) args.push('/T')
+  args.push('/F')
   await new Promise((resolve) => {
-    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    const killer = spawn('taskkill', args, { stdio: 'ignore' })
     killer.once('error', resolve)
     killer.once('close', resolve)
   })
@@ -27,7 +33,7 @@ async function taskkillTree(child) {
 
 async function signalChild(child, signal, group) {
   if (process.platform === 'win32') {
-    if (group) await taskkillTree(child)
+    await taskkill(child, group)
     return
   }
   try {
@@ -38,11 +44,13 @@ async function signalChild(child, signal, group) {
 }
 
 async function terminate(child, group, graceMs) {
+  // A child whose spawn failed has no pid and nothing to signal.
+  if (!child || child.pid === undefined) return
   if (!isRunning(child) && !group) return
   const closed = isRunning(child) ? waitForClose(child) : Promise.resolve()
 
-  if (process.platform === 'win32' && group) {
-    await taskkillTree(child)
+  if (process.platform === 'win32') {
+    await taskkill(child, group)
     await Promise.race([closed, scheduler.wait(500)])
     return
   }

@@ -138,6 +138,35 @@ function fingerprintsForTarget(plan, target) {
     .filter(([file]) => containsPath(path, target, file)))
 }
 
+async function collectCurrentFiles(target) {
+  const stat = await lstat(target)
+  if (stat.isFile()) return [target]
+  if (!stat.isDirectory()) return []
+  const files = []
+  for (const entry of await readdir(target, { withFileTypes: true })) {
+    const child = path.join(target, entry.name)
+    if (entry.isSymbolicLink()) {
+      throw new WorkspaceSentinelError('PATH_LINK_NOT_ALLOWED', `Link encountered: ${child}`)
+    }
+    if (entry.isDirectory()) files.push(...await collectCurrentFiles(child))
+    else if (entry.isFile()) files.push(child)
+  }
+  return files
+}
+
+async function matchesPlannedFiles(source, expected) {
+  const planned = Object.keys(expected).sort()
+  let current
+  try {
+    current = (await collectCurrentFiles(source)).sort()
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
+  return current.length === planned.length &&
+    current.every((file, index) => file === planned[index])
+}
+
 async function fingerprintsCurrent(fingerprints) {
   for (const [target, expected] of Object.entries(fingerprints)) {
     const current = await fingerprintFile(target)
@@ -224,7 +253,11 @@ export async function quarantinePaths(state, plan, dependencies = {}) {
       if (hasProtectedSegment(state.root, source, { vcs: false })) {
         throw new WorkspaceSentinelError('PROTECTED_PATH', `Protected path: ${source}`)
       }
-      if (!(await fingerprintsCurrent(entry.fingerprint))) {
+      // A directory is moved with one rename, so a file added after planning
+      // (for example a new .env or nested .git) must be detected by comparing
+      // the whole file set, not only the files that were fingerprinted.
+      const fileSetMatches = await matchesPlannedFiles(source, entry.fingerprint)
+      if (!fileSetMatches || !(await fingerprintsCurrent(entry.fingerprint))) {
         entry.operation = 'skipped'
         entry.reason = 'FILE_CHANGED_AFTER_PLAN'
         await persistBatch(batch)
@@ -278,7 +311,24 @@ export async function restoreQuarantine(dataDir, batchId) {
   const report = { restored: [], skipped: [] }
 
   for (const entry of [...batch.entries].reverse()) {
-    if (entry.operation !== 'moved') continue
+    // 'restore-skipped' entries stay retryable: once the conflicting path is
+    // removed, a later restore can still bring the quarantined file back.
+    // 'pending' entries cover a crash between rename and journal persistence.
+    if (!['moved', 'restore-skipped', 'pending'].includes(entry.operation)) continue
+    if (!(await exists(entry.quarantinePath))) {
+      if (entry.operation === 'pending') {
+        entry.operation = 'skipped'
+        await persistBatch(batch)
+        continue
+      }
+      const reason = 'QUARANTINE_MISSING'
+      entry.operation = 'restore-skipped'
+      entry.reason = reason
+      report.skipped.push({ path: entry.source, reason })
+      await persistBatch(batch)
+      await auditBatch(batch, { action: 'restore', path: entry.source, reason, result: 'skipped' })
+      continue
+    }
     if (await exists(entry.source)) {
       const reason = 'RESTORE_TARGET_EXISTS'
       entry.operation = 'restore-skipped'
@@ -288,17 +338,10 @@ export async function restoreQuarantine(dataDir, batchId) {
       await auditBatch(batch, { action: 'restore', path: entry.source, reason, result: 'skipped' })
       continue
     }
-    if (!(await exists(entry.quarantinePath))) {
-      const reason = 'QUARANTINE_MISSING'
-      entry.operation = 'restore-skipped'
-      entry.reason = reason
-      report.skipped.push({ path: entry.source, reason })
-      await persistBatch(batch)
-      continue
-    }
     await assertNoLinkComponents(batch.root, entry.source)
     await moveWithFallback(entry.quarantinePath, entry.source, fsRename)
     entry.operation = 'restored'
+    delete entry.reason
     report.restored.push(entry.source)
     await persistBatch(batch)
     await auditBatch(batch, { action: 'restore', path: entry.source, reason: 'user requested', result: 'restored' })
@@ -313,13 +356,23 @@ export async function purgeQuarantine(dataDir, batchId) {
   const directory = batchDirectory(dataDir, batchId)
   const batch = await loadBatch(dataDir, batchId)
   if (['in-progress', 'rolling-back'].includes(batch.status)) {
-    throw new WorkspaceSentinelError('QUARANTINE_BATCH_ACTIVE', 'An active batch cannot be purged')
+    throw new WorkspaceSentinelError('QUARANTINE_BATCH_ACTIVE', 'An active batch cannot be purged', {
+      batchId,
+      status: batch.status,
+    })
   }
+  if (!['completed', 'restored', 'rolled-back'].includes(batch.status)) {
+    throw new WorkspaceSentinelError(
+      'QUARANTINE_BATCH_INCOMPLETE',
+      'Only a completed, restored, or rolled-back batch can be purged; restore or inspect incomplete batches first',
+      { batchId, status: batch.status },
+    )
+  }
+  await rm(directory, { recursive: true, force: false })
   await auditBatch(batch, {
     action: 'purge-quarantine',
     path: directory,
     reason: 'independent explicit user command',
     result: 'purged',
   })
-  await rm(directory, { recursive: true, force: false })
 }
