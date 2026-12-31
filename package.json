@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-sentinel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DeepSeek Harness plugin for workspace hygiene and safe finalization: tracks task-created files, keeps temporary output in task scratch, and finalizes artifacts or quarantines software sources only after explicit selection, approval, and verification.",
   "type": "module",
   "main": "./index.js",
@@ -22,11 +22,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.4.1-alpha.1"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/dsh": "^0.4.1-alpha.1"
+    "node": "^22.19.0 || >=24.0.0"
   },
   "scripts": {
     "test": "node --test --test-timeout=30000 --test-force-exit"

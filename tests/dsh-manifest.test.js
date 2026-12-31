@@ -12,12 +12,16 @@ async function readJson(file) {
 test('package manifest is a DSH-only bundle with display resources', async () => {
   const pkg = await readJson('package.json')
   assert.equal(pkg.name, 'dsh-workspace-sentinel')
-  assert.equal(pkg.version, '0.2.0')
+  assert.equal(pkg.version, '0.3.0')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, './index.js')
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
-  assert.equal(pkg.engines?.dsh, '^0.4.1-alpha.1')
-  assert.equal(pkg.peerDependencies?.['@deepseek-ai/dsh'], pkg.engines.dsh)
+  // No DSH version gate: the plugin loads on any DSH version.
+  assert.equal(pkg.engines?.dsh, undefined)
+  assert.deepEqual(
+    Object.keys(pkg.peerDependencies ?? {}).filter((name) =>
+      name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')),
+    [])
   assert.equal(pkg.exports['.'], './index.js')
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json')
   assert.equal(pkg.exports['./icon'], './icon.svg')

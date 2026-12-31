@@ -6,6 +6,20 @@
 
 这份记录只陈述实际运行过的事情。模拟测试不能替代真实宿主兼容结论。
 
+## 0.3.0 改动（去除 DSH 版本限制）
+
+1. 版本升至 `0.3.0`。
+2. 移除 `engines.dsh` 与 `peerDependencies.@deepseek-ai/dsh`：按 `dsh-doc`，两者都不声明时插件可在任意 DSH 版本上加载；不保留 `workspace:` 或空范围。
+3. 更新 README 与 `tests/dsh-manifest.test.js`：断言清单中不存在 DSH 版本门，同时保留 DSH `0.4.1-alpha.1` 作为实际适配与验证环境的说明。
+4. 除清单与文档外无运行时代码改动。
+
+### 0.3.0 验证结果（2026-12-31，本机）
+
+- `npm test`：`tests 112`，`pass 107`，`fail 0`，`skipped 5`（跳过项同 0.2.0：4 个 Unix 专属挂载/进程组用例 + 1 个 Windows 文件符号链接权限用例）。
+- `npm pack --dry-run`：打包 `dsh-workspace-sentinel-0.3.0.tgz`，共 23 个文件。
+- `plugin_doctor`（dsh-clinic 0.9.3）：`pass=28 skip=8 warn=1 fail=0`，总判定 WARN（有一条警告，无失败）。`X1`、`R8` 因无 DSH peer 声明而跳过；`X2` 警告“未声明 peer，宿主对所有版本放行，兼容性完全靠自测”，与本次改动预期一致。
+- 未重跑真实 headless 端到端场景；运行时逻辑与 0.2.0 相同。截至本次验证，desktop profile 中已安装的副本仍为 `0.2.0`，需重新安装本地仓库后才会生效。
+
 ## 本轮改动（0.2.0，DSH-only）
 
 1. 删除非 DSH 宿主适配与配置（`.claude-plugin/`、`.codex-plugin/`、`hooks/`、`examples/`、`src/adapters/claude.js`、`codex.js`、`hook-common.js` 及对应测试）。
