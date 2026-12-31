@@ -2,6 +2,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { lstat, readdir } from 'node:fs/promises'
+import { scheduler } from 'node:timers/promises'
 
 import { WorkspaceSentinelError } from './errors.js'
 import { minimalEnvironment, terminateTree } from './child-process.js'
@@ -228,21 +229,23 @@ async function executeReadback(command) {
     })
     let settled = false
     let timedOut = false
-    let timer
+    const timerAbort = new AbortController()
     const timeoutError = () => new WorkspaceSentinelError('CLOUD_READBACK_TIMEOUT', 'Cloud readback timed out')
     const finish = (error) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      timerAbort.abort()
       if (error) reject(error)
       else resolve()
     }
-    timer = setTimeout(() => {
+    scheduler.wait(command.timeoutMs, undefined, { signal: timerAbort.signal }).then(() => {
       timedOut = true
       terminateTree(child)
         .catch(() => {})
         .finally(() => finish(timeoutError()))
-    }, command.timeoutMs)
+    }, () => {
+      // Aborted by finish() when the child closed first.
+    })
 
     child.once('error', (error) => {
       finish(new WorkspaceSentinelError('CLOUD_READBACK_FAILED', 'Cloud readback could not start', {

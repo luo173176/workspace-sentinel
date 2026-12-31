@@ -1,190 +1,97 @@
 # Validation Record
 
-日期：2026-11-22
+日期：2026-12-31
 
-环境：Linux `vm`，Node.js v22.23.4，npm 10.9.9，Git 2.34.1。
+环境：Windows，DSH `0.4.1-alpha.1`（`cordis_inspect` Host `Runtime.getVersion`），Node.js v22.24.0，DSH CLI `D:\Users\luo17\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`。
 
 这份记录只陈述实际运行过的事情。模拟测试不能替代真实宿主兼容结论。
 
-## 离线验证
+## 本轮改动（0.2.0，DSH-only）
+
+1. 删除非 DSH 宿主适配与配置（`.claude-plugin/`、`.codex-plugin/`、`hooks/`、`examples/`、`src/adapters/claude.js`、`codex.js`、`hook-common.js` 及对应测试）。
+2. 重写 `src/adapters/dsh.js`，直接使用 DSH `0.4.1-alpha.1` 的真实事件与工具契约：
+   - 通过 `ctx.get('sessions')`、`ctx.get('workingDirectory')` 解析 Session 与当前工作目录；支持 `realpath` 归一化（符号链接 / junction）。
+   - 工具名与参数对齐当前 DSH：`write` / `edit`（`file_path`）、`apply_patch`（`input`，含 `*** Move to:` 目标）、`pwsh` / `bash`（`command`）。
+   - 证据记录从 `tools/result`（emit，不等待异步监听）迁移到 `tools/post-execute`（waterfall，会被 `await`），保证下一次模型步骤调用 CLI 前证据已落盘。
+   - `write` / `edit` / `apply_patch` 的记录增加基线指纹改名保护：新路径内容与 preexisting 文件相同则标记为 `preexisting`，避免把用户原文件当临时产物删除。
+   - 绑定非本地执行主机（`exec.host` 存在）的调用直接跳过，文件保持 unknown。
+   - 通过 `ctx.skills.register()` 注册内置 Skill（`source: 'bundled'`，`resourceBase` 为插件根目录），并把解析后的实际数据目录写入 Skill 的 `{{DATA_DIR}}` 占位符。
+3. 新增 DSH 插件显示资源：`locale/en.json`、`locale/zh.json`、`icon.svg`、`package.json` 的 `exports`/`files`；版本升至 `0.2.0`。
+4. 版本声明：`engines.dsh: ^0.4.1-alpha.1`（下界取运行版本）；同时声明同范围 `peerDependencies.@deepseek-ai/dsh`。当前安装的 `@deepseek-ai/dsh-app-boot` `lib/index.js` 中 `evaluatePluginCompatibility` 明确先读 `engines.dsh` 且存在时忽略 peer 依赖；`dsh-doc` 亦如此说明。
+5. `src/core/software-plan.js` 的 readback 超时改用可取消的 `timers/promises` `scheduler.wait`（替代裸 `setTimeout`），行为不变。
+
+## 静态与离线验证
 
 ### 完整测试
 
 ```bash
-cd workspace-sentinel
-node --test
+npm test
 ```
 
-最终结果：`108 tests`，`108 pass`，`0 fail`，`0 cancel`，`0 skip`。
+结果：`tests 112`，`pass 107`，`fail 0`，`cancelled 0`，`skipped 5`。
 
-覆盖三端适配器、JSON CLI、路径安全、证据归属与改名识别、产物永久删除、软件隔离恢复、计划摘要审批、云端门禁、验证失败回滚、超时强制终止整个进程组、跨挂载点拒绝、状态路径归属校验、文档示例和清单路径。
+覆盖：DSH 适配器（事件注册、Skill 注册、scratch 写入拒绝、write/edit/apply_patch/shell 证据、改名保护、软件 finalize 审批、turn-end 默认不自动精简与显式开启、session/disposed 清理、junction 路径、非本地 host 跳过、无 session id 按根目录关联）、JSON CLI、路径安全、证据归属、产物永久删除、软件隔离恢复、计划摘要审批、云端门禁、验证失败回滚、超时进程树终止、跨挂载点拒绝、状态路径归属校验、包清单与文档。5 个跳过为 4 个 Unix-only 挂载/进程组用例与 1 个 Windows 文件符号链接权限用例。
 
-### 语法与空白
+### 语法、空白与打包
 
 ```bash
 node --check index.js
 node --check src/cli.js
-node --check src/core/child-process.js
+npm pack --dry-run
 git diff --check
 ```
 
-结果：全部通过，无语法错误或空白错误。
+结果：全部通过；tarball 包含入口、patch、`src/`、`skills/`、`locale/*.json`、`icon.svg`、README、VALIDATION、LICENSE，不包含测试目录与已删除的非 DSH 宿主文件。
 
-### npm 包内容
+### plugin_doctor（dsh-clinic）
 
-```bash
-npm pack --dry-run
-```
+对仓库运行 `plugin_doctor`（dsh-clinic 0.9.3）：`pass=30 fail=1 skip=6`。R 包结构、K cordis 契约全部通过（K3 定时器生命周期告警已通过改用可取消的 `scheduler.wait` 消除）；X2/X3/X5 通过；X4 因无数组 `inject` 跳过。唯一失败为 X1：该工具的宿主版本基线只到 `0.4.0-rc.1`，不包含当前运行的 `0.4.1-alpha.1`，因此对任何以 `^0.4.1-alpha.1` 为下界的诚实声明都会报“不相交”。按 `dsh-doc` 要求下界取运行版本，且已在真实 `0.4.1-alpha.1` 中完成加载与端到端验证，故不为此放宽兼容范围。
 
-结果：打包成功；`30` 个文件，package `30,216` bytes，unpacked `105,464` bytes。内容包含 `index.js`、`cordis.patch.yml`、`src/`、`skills/`、`hooks/`、`.codex-plugin/`、`.claude-plugin/`、`examples/`、`README.md`、`LICENSE`、`VALIDATION.md`。没有加入测试目录。
+## 真实 DSH 验证（0.4.1-alpha.1）
 
-## Codex 实机检查
+使用临时 headless profile `ws-val`（由 `--from-default-profile headless` 创建，验证后已删除），通过 `dsh plugin --profile ws-val add <repo>` 安装本地插件。由于本机临时目录的 Windows ACL 沙箱授权失败，headless 运行时使用 `--permission-mode danger-full-access` 并加 `--patch` 叠加本地 magpie 模型路由；不涉及用户 desktop profile。
 
-实际执行了本地 marketplace 添加、插件安装与列表检查。所用 CLI：
+### 1. 安装与配置层
+
+- `dsh plugin --profile ws-val add <repo>`：`+ dsh-workspace-sentinel 0.2.0 <- E:\...\workspace-sentinel`。
+- `dsh --profile ws-val --dump-config`：出现 `# == dsh-workspace-sentinel` 层及 `- id: workspace-sentinel / name: dsh-workspace-sentinel` 行；未出现 `incompatible-version`。
+
+### 2. Skill 注册与加载
+
+真实回合调用 `tools.skill({ name: "workspace-sentinel" })`，返回：
 
 ```text
-codex-cli 0.139.0
+<skill_content name="workspace-sentinel">
+<skill_resources>
+Base directory for this skill: E:\Users\luo17\Documents\DeepSeek\projects\workspace-sentinel
+...
 ```
 
-在隔离的临时目录与 `CODEX_HOME` 中：
+模型读取到 `DATA=C:\Users\luo17\.dsh\workspace-sentinel`（插件实际解析的数据目录）。PASS。
 
-```bash
-# 将本仓库复制到 <stage>/plugins/workspace-sentinel
-# 将 examples/codex-marketplace.json 放到 <stage>/.agents/plugins/marketplace.json
-CODEX_HOME=<stage>/codex-home codex plugin marketplace add <stage> --json
-CODEX_HOME=<stage>/codex-home codex plugin add workspace-sentinel@workspace-sentinel-local --json
-CODEX_HOME=<stage>/codex-home codex plugin list
-```
+### 3. Artifact 端到端场景
+
+真实模型回合在临时沙箱中：加载 Skill → 运行 CLI `start --mode artifact`（不传 session，按根目录自动关联）→ `write result.txt` → 尝试 `write tmp/leak.log` → 尝试 `write notes.tmp`（根目录 `.tmp` 同样被拒绝）→ 将中间文件放入任务 scratch → `artifact-plan` → `finalize`。
 
 实际结果：
 
-- `marketplace add`：市场名 `workspace-sentinel-local`，根目录为临时 stage，`alreadyAdded: false`。
-- `plugin add`：安装 `workspace-sentinel@workspace-sentinel-local`，版本 `0.1.0`，`authPolicy: ON_INSTALL`。
-- `plugin list`：状态 `installed, enabled`。
-- 这证明当前 Codex 0.139.0 能发现 `.codex-plugin/plugin.json`、示例市场路径和本地安装包结构。
+- `tmp/leak.log` 写入被插件拒绝：`ToolCallError: Direct writes to temporary or scratch paths are disabled...`，文件未创建。
+- `result.txt` 记录为 `agent-created`，`toolCallId` 为 `call_e4a3795d6c01403281959881:ptc:1`（PTC 子调用）。
+- `finalize` 结果：`deleted` 为 scratch 中的 `notes.tmp`，`kept` 为 `result.txt`，`skipped` 为空；任务状态 `finalized`。
+- 审计记录包含 `keep-final`、`permanent-delete`、`delete-scratch`；最终工作区只剩 `result.txt`。PASS。
 
-没有在此次校验中执行真实模型会话，也没有信任或运行 hooks。Codex 对插件 hooks 要求单独审查和信任；安装成功不等于 hooks 已执行或已验证。未运行宿主的实际 hook 触发流程。
+### 4. 软件 finalize 审批门禁
 
-## Claude Code
+在临时沙箱准备 `software` 任务（`keep: run.js`，`quarantine: src`，验证命令 `node run.js`，`cloud.intent: none`），CLI `software-plan` + `approve-plan` 后状态为 `plan-approved`。真实回合要求模型通过 `pwsh` 执行 CLI `finalize`：
 
-```text
-not run: host executable unavailable
-```
+- `tools/pre-execute` 识别已批准计划并返回 `kind: 'ask'`；headless 无审批通道，DSH 拒绝该工具调用（`ToolCallError: the user rejected tool "pwsh"`）。
+- 任务保持 `plan-approved`，`src/a.js` 仍在原处。PASS（验证的是 ask → 拒绝路径；交互式批准路径未运行）。
 
-`claude` 不在当前环境 PATH 中，因此没有运行 `claude plugin validate`、marketplace 安装或真实 hook 会话。Claude 清单和 hooks 只经过离线 JSON/结构测试。
+## 未运行项与已知边界
 
-## DeepSeek Harness
-
-```text
-not run: no live DSH runtime
-```
-
-> 更新（2026-11-23）：已在真实 DSH 运行时完成验证，见文末「真实 DSH 验证（2026-11-23）」；以下为历史记录。
-
-`dsh` 不在当前环境 PATH 中，因此没有运行 `dsh plugin --profile ... add`、`dsh --profile ... --dump-config` 或真实会话。DSH 适配器只通过模拟 Cordis `ctx.on` 与工具/会话事件测试。`engines.dsh` 故意未声明，不声称生产兼容。（该历史说明已被文末 2026-11-23 真实 DSH 验证覆盖：现已声明 `engines.dsh`。）
-## 已知验证边界
-
-- Codex hooks 已安装但未信任、未在真实回合中触发；Shell 写入的观察仍受快照可用性限制。
-- 挂载点防护通过根目录与 `/proc` 的 `st_dev` 差异测试；未覆盖 bind mount 的极端别名场景。
-- 验证超时会先 `SIGTERM`、短宽限后 `SIGKILL`；Unix 退出验证使用独立进程组，超时会清理整个命令树；长驻命令在 readiness 前退出时也会清理残留进程组；不覆盖操作系统拒绝终止的不可中断进程。
-- Claude hook 的实际输出 schema、SessionStart/SessionEnd 行为和 marketplace 校验未在真实 CLI 中执行。
-- DSH 的字段签名、审批通道和 bundle 加载未在真实运行时执行。
-- 没有验证 Windows/macOS 的宿主行为；路径函数有 Windows 单元测试，但真实文件系统和宿主 hook 未跑。
-- 没有执行 npm 发布、远端 Git 推送或签名/公证流程。
-- 长驻应用 readiness 与进程清理使用本地 Node 子进程测试，未覆盖其他语言或守护进程管理器。
-
-## 真实 DSH 验证（2026-11-23）
-
-本次在真实 DeepSeek Harness 运行时（非模拟）中验证 workspace-sentinel 插件。宿主版本 `0.2.2-rc.5`；CLI：`D:\Users\luo17\AppData\Local\Programs\resources\runtime\cli\bin\dsh.cmd`；平台 Windows / Node v22.19.0。原始完整输出与日志存于 `projects\ws-sandbox\_evidence\`。
-
-### 1. 安装与配置加载
-```text
-dsh plugin --profile workspace-sentinel add <repo>
-dsh --profile workspace-sentinel --dump-config
-```
-结果：`initialized profile workspace-sentinel at C:\Users\luo17\.dsh\profiles\workspace-sentinel`；`dsh-workspace-sentinel 0.1.0 <- E:\...\repo`（pnpm v11.28.5，exit 0）。`--dump-config` 中出现插件 patch 层：
-```text
-# == dsh-workspace-sentinel
-- id: workspace-sentinel
-  name: dsh-workspace-sentinel
-```
-（原始 dump：`_evidence\dsh-validation\dump-config.txt`）
-
-为执行真实一次性回合另建 headless 档案：
-```text
-dsh --profile ws-hl --from-default-profile headless --dump-config
-dsh plugin --profile ws-hl add <repo>
-```
-`ws-hl` 含 `headless-startup` / `headless-runner` 行，`dsh --profile ws-hl "<task>"` 可跑真实单回合并加载插件（插件以 `link:` 指向仓库，改动即时生效）。
-
-### 2. apply(ctx) 与事件真实行为
-四个事件在真实宿主中均被触发（tools/pre-execute、tools/result、session/event、session/disposed）。发现并修复的不兼容点：
-1. `ToolExecution.agent` 在真实运行时只有 `{ id: SessionId }`，没有 `.session`。原适配层 `sessionOf(exec)` 读 `exec.agent.session` 恒为 null，导致会话解析失败、全部前置校验失效。改为经 `ctx.sessions.get(agent.id)` 解析 Session（`index.js` 注入 resolver，`dsh.js` 保留旧 `.session` 回退以兼容既有单元测试）。
-2. DSH 的 shell 工具名是 `pwsh`（Windows），不是 `bash`。已加入适配层 `SHELL_TOOLS`，否则 shell 型 finalize 探测与 shell 证据采集不触发。
-3. turn/end 自动 finalize 在真实宿主中确实触发：artifact 任务处于 ready-to-finalize 时，一个普通回复回合会静默删除未选文件。已改为必须显式 finalize 意图，`autoFinalizeOnTurnEnd` 默认 false（前后对比见第 4 节）。
-4. 已批准 software finalize 在本适配层返回 `ask`；headless 档案无审批应答者。真实“批准后 finalize”改用插件自带 CLI 执行（非通过 `ask` 通道）；宿主侧 `ask` 审批链路未在真实会话中走通（见“未运行项”）。
-
-### 3. 端到端场景（真实沙箱）
-沙箱目录仅限 `projects\ws-sandbox\` 下自建目录，未触碰外部用户文件。
-- 场景 A（artifact）：真实模型回合先 `write candidate-a.txt`（成功）、`write tmp/leak.log`（被前置拒绝：`Direct writes to temporary or scratch paths are disabled...`）、`write notes.md`（成功）。`tmp/leak.log` 未落盘；任务 evidence 记录 `candidate-a.txt`/`notes.md` 为 `agent-created`（含 toolCallId 与 sha256）。随后 `artifact-plan`→`select-final --by user`→`finalize`，结果 `deleted:[candidate-a.txt,notes.md] kept:[candidate-b.txt]`，任务开始前已存在的 `keep.txt` 保留。PASS。
-- 场景 B（software）：未批准时真实回合尝试 `node src/cli.js finalize` 被拒（`Software finalization requires an explicitly approved plan and cloud gate...`）；CLI 直接 finalize 返回 `{ok:false,code:'PLAN_APPROVAL_INVALID'}`。`approve-plan` 后 `finalize` 返回 `{quarantined:['src'],kept:['run.js','package.json'],verification:'passed',batchId:...}`；`src` 进入 quarantine、`node run.js` 输出 `runtime ok`；`restore --batch` 后 `src/app.js`、`src/util.js` 原样恢复。PASS。
-
-### 4. turn/end 自动 finalize 风险 前后对比
-- 修复前（caseB）：artifact 任务 ready-to-finalize，普通回合回复 DONE → 适配器自动 finalize，candidate-x 与 notes2.md 被删、candidate-y 保留、状态 `finalized`，无任何显式 finalize。
-- 修复后（caseC，同序列）：普通 DONE 回合 → 状态保持 `ready-to-finalize`，candidate-x/candidate-y/keep.txt/notes2.md 全部保留。
-证明默认为显式 finalize；`autoFinalizeOnTurnEnd:true` 可恢复旧行为（有其单元测试）。
-
-### 5. 工程修复与实测
-证据快照性能（`evidence.js`：fingerprintFile 改流式哈希；snapshotTree 默认忽略 `.git`/`node_modules`，可配置）。测试目录：5242 个文件 + 1 个 200MB 大文件，`createTask` 快照实测：
-
-| 指标 | 修复前（HEAD 原实现） | 修复后 |
-|---|---|---|
-| 参与哈希文件数 | 5242（node_modules/.git 全量） | 41（忽略 2 个目录） |
-| 耗时（冷启动） | 12631 ms | 325 ms |
-| 耗时（热缓存） | 1567 ms | 341 ms |
-| 峰值内存 maxRSS | 256 MB | 79 MB |
-
-未忽略文件指纹一致性：修复后快照全部 41 个文件与修复前逐一比对 sha256/size/mode，**mismatches=0**（`_evidence\verify-fingerprints.mjs`）。
-
-根锁死锁（`task-store.js`：带 pid+时间戳锁，回收已死亡进程的陈旧锁；活进程锁仍拒绝并发 finalize）：新增单测 `withRootLock reclaims a stale lock left by a dead process` 与 `withRootLock refuses a lock held by a live process`，先红后绿通过。
-
-### 6. 全量测试
-`node --test --test-timeout=30000 --test-force-exit`：**tests 115 / pass 102 / fail 9 / skipped 4**（日志 `_evidence\full-test-run.txt`）。9 个失败均为 Windows 环境/测试夹具问题，非本次改动回归（修改前基线 108 项中同样存在这 9 类失败）：
-- Windows 无法创建符号链接 EPERM：6,30,68,82,114
-- `tests/cli.test.js:96` 断言 `/tmp` 前缀（Windows 临时路径与 `/tmp` 不符）
-- `tests/cli.test.js:129` Windows 反斜杠注入后 `JSON.parse` 坏转义
-- `tests/manifests.test.js` SKILL.md 为 CRLF，frontmatter 正则 `^---\n` 不匹配
-- `tests/process-verify.test.js:46` Windows `EBUSY rmdir`
-4 个 skip 为 mount/进程组 Unix-only 用例。
-
-### 7. 未运行项（明确 not run）
-- 宿主侧 `ask` 审批应答链路：not run —— headless 档案无应答者，未在真实会话中走通“批准后经 ask 通道 finalize”；真实批准后 finalize 用 CLI 完成。
-- 交互式档案（web/tui）多回合长会话：not run —— 仅用 headless 一次性回合验证真实宿主行为。
-- Linux/macOS 上的 DSH 真实运行：not run —— 本机为 Windows。
-- Windows 符号链接类用例：not run —— 当前账户无创建符号链接权限（EPERM）。
-
-## 审查修复与回归（2026-12-27）
-
-针对代码审查复现的问题完成修复，并补充回归测试：
-
-1. 部分回滚不再被隐藏：`finalizeSoftware` 检查 `restoreQuarantine` 报告，存在跳过条目时返回 `VERIFICATION_ROLLBACK_INCOMPLETE`（含 `batchId` 与 `skipped`），任务状态记为 `rollback-incomplete`；`restore-skipped` 条目保持可重试，冲突解除后再次 `restore` 可成功；未完成恢复的批次禁止 `purge`（`QUARANTINE_BATCH_INCOMPLETE`）；`pending` 条目（rename 后、日志落盘前崩溃）可由 `restore` 恢复。
-2. VCS 门禁覆盖嵌套路径：`includesVcs` 现在检查隔离目录内收集到的全部文件，`sub/.git` 等嵌套仓库同样强制 `readback`。
-3. 目录隔离计划后变更：`quarantinePaths` 在移动前比较当前文件集合与计划指纹集合，计划后新增的文件（含 `.env`、嵌套 `.git`）会触发 `FILE_CHANGED_AFTER_PLAN` 并保留原目录。
-4. `cloud-readback` 超时：改用 `terminateTree`（Windows `taskkill /T /F`，POSIX 进程组），超时独立 reject，不再等待子进程自然退出；`terminateChild` 在 Windows 上也会结束目标进程；spawn 失败（无 pid）时终止逻辑安全返回。
-5. 根锁与任务锁：新锁在元数据写入前不会被误判为陈旧锁；陈旧锁通过原子 rename 回收并校验内容；释放时校验 nonce，不删除已被替换的锁；hook 的 PostToolUse/Stop 与 finalize 共用任务锁并在锁内重新加载状态，避免并发读改写丢失证据或复活已结束任务。
-6. 符号链接/junction 工作区：hook 关联与写入目标解析均做 `realpath`（新文件解析父目录），macOS `/tmp`、`/var` 与 Windows junction 路径可正常关联。
-7. 其他：`finalizeArtifact` 将 `MOUNT_NOT_ALLOWED` 作为跳过项；`minimalEnvironment` 补充 `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TMPDIR`；未选中候选的 support 文件纳入清理；`purge` 先删除目录再写审计；文档修正 DSH 验证状态、回合结束自动精简的过时描述与 Skill 根目录层级说明，并补充确认门禁的信任边界。
-8. Windows 测试基线：目录符号链接用例改用 junction，文件符号链接不可用时跳过；修正临时目录断言、CLI 计划占位符转义、SKILL.md CRLF 归一化与长驻验证测试清理顺序；`npm test` 脚本改为 `node --test --test-timeout=30000 --test-force-exit`。
-
-本机复跑（Windows，Node.js v22.24.0）：
-
-```text
-$ npm test
-# tests 125
-# pass 120
-# fail 0
-# cancelled 0
-# skipped 5   (4 个 Unix-only 挂载/进程组用例 + 1 个 Windows 文件符号链接权限用例)
-```
-
-未在 Linux/macOS 实机复跑；新增的 POSIX 进程组与 junction/符号链接路径逻辑依赖单元测试与代码路径验证。
+- 交互式 Web/TUI 中“用户批准软件 finalize 后继续执行”的 `ask` 批准路径：not run —— headless 无审批应答者，仅验证了拒绝路径。
+- Linux / macOS 上的真实 DSH 运行：not run —— 本机为 Windows；POSIX 进程组与挂载点逻辑由单元测试覆盖，文件符号链接用例因权限跳过。
+- 非本地执行主机（`exec.host`）的真实远程调用：not run —— 适配层按设计跳过，单元测试验证其保持 unknown。
+- Shell 写入仍依赖 `tools/pre-execute` 快照与 `tools/post-execute` 差异；快照忽略 `.git` / `node_modules`，缺失快照时文件保持 unknown。
+- 用户选择、计划批准、云端确认仍是 Skill 流程约束；DSH 审批通道只在软件 `finalize` 通过 shell 工具执行时介入，不是加密级强制。
+- 未执行 npm 发布、Git 提交或推送。

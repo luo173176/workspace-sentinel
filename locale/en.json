@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace Sentinel",
+    "description": "Tracks files created during a DSH task and keeps temporary output in a task scratch directory. Content artifacts are finalized only after the final version is selected; software sources are quarantined only after an approved plan, a passing verification command, and any required cloud readback. Local execution host only."
+  }
+}

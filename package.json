@@ -1,15 +1,32 @@
 {
   "name": "dsh-workspace-sentinel",
-  "version": "0.1.0",
-  "description": "Workspace hygiene and safe finalization for Codex, Claude Code, and DeepSeek Harness",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness plugin for workspace hygiene and safe finalization: tracks task-created files, keeps temporary output in task scratch, and finalizes artifacts or quarantines software sources only after explicit selection, approval, and verification.",
   "type": "module",
   "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "src/",
+    "skills/",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "VALIDATION.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.2.2-rc.5 || ^0.3.0-rc.3"
+    "dsh": "^0.4.1-alpha.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": "^0.2.2-rc.5 || ^0.3.0-rc.3"
+    "@deepseek-ai/dsh": "^0.4.1-alpha.1"
   },
   "scripts": {
     "test": "node --test --test-timeout=30000 --test-force-exit"
@@ -19,18 +36,5 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "files": [
-    "index.js",
-    "cordis.patch.yml",
-    "src/",
-    "skills/",
-    "hooks/",
-    ".codex-plugin/",
-    ".claude-plugin/",
-    "examples/",
-    "VALIDATION.md",
-    "README.md",
-    "LICENSE"
-  ],
   "license": "MIT"
 }
